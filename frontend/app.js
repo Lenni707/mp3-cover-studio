@@ -1,8 +1,19 @@
 (() => {
   const state = {
-    tracks: [], // { id, file, info: null | object }
+    tracks: [],
     coverFile: null,
-    coverObjectUrl: null,
+    coverPreviewUrl: null,
+    coverIsObjectUrl: false,
+    coverWidth: 0,
+    coverHeight: 0,
+    cropZoom: 1.0,
+    cropOffsetX: 0.0,
+    cropOffsetY: 0.0,
+    dragging: false,
+    dragStartX: 0,
+    dragStartY: 0,
+    dragOriginOffsetX: 0,
+    dragOriginOffsetY: 0,
     busy: false,
   };
 
@@ -23,12 +34,22 @@
     tagArtist: document.getElementById("tagArtist"),
     tagAlbum: document.getElementById("tagAlbum"),
     tagYear: document.getElementById("tagYear"),
-    coverDropzone: document.getElementById("coverDropzone"),
+
     coverInput: document.getElementById("coverInput"),
-    coverPlaceholder: document.getElementById("coverPlaceholder"),
+    coverDropzone: document.getElementById("coverDropzone"),
+    cropperWrap: document.getElementById("cropperWrap"),
+    cropViewport: document.getElementById("cropViewport"),
     coverPreview: document.getElementById("coverPreview"),
+    cropControls: document.getElementById("cropControls"),
+    zoomSlider: document.getElementById("zoomSlider"),
+    zoomValue: document.getElementById("zoomValue"),
+    fitBtn: document.getElementById("fitBtn"),
+    fillBtn: document.getElementById("fillBtn"),
+    resetCropBtn: document.getElementById("resetCropBtn"),
     coverMeta: document.getElementById("coverMeta"),
+    replaceCoverBtn: document.getElementById("replaceCoverBtn"),
     clearCoverBtn: document.getElementById("clearCoverBtn"),
+
     cropSquare: document.getElementById("cropSquare"),
     maxSize: document.getElementById("maxSize"),
     outputFormat: document.getElementById("outputFormat"),
@@ -37,13 +58,15 @@
     toast: document.getElementById("toast"),
   };
 
+  const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i;
+
   let toastTimer = null;
   function showToast(message, type = "info") {
     els.toast.textContent = message;
     els.toast.className = `toast ${type}`;
     els.toast.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 4000);
+    toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 3800);
   }
 
   function formatBytes(bytes) {
@@ -101,11 +124,11 @@
   }
 
   function addMp3Files(fileList) {
-    const incoming = Array.from(fileList || []).filter((f) =>
-      f.name.toLowerCase().endsWith(".mp3") || f.type === "audio/mpeg"
+    const incoming = Array.from(fileList || []).filter(
+      (f) => f.name.toLowerCase().endsWith(".mp3") || f.type === "audio/mpeg"
     );
     if (!incoming.length) {
-      showToast("Please select valid .mp3 files.", "error");
+      showToast("Please choose valid .mp3 files.", "error");
       return;
     }
 
@@ -147,7 +170,7 @@
       } else {
         thumbEl = document.createElement("div");
         thumbEl.className = "track-thumb";
-        thumbEl.textContent = track.info ? "No art" : "...";
+        thumbEl.textContent = track.info ? "None" : "...";
       }
 
       const infoEl = document.createElement("div");
@@ -172,9 +195,9 @@
             [track.info.tags.artist, track.info.tags.title].filter(Boolean).join(" — ")
           );
         }
-        subEl.textContent = parts.join(" • ");
+        subEl.textContent = parts.join(" · ");
       } else {
-        subEl.textContent = `${formatBytes(track.file.size)} • Inspecting...`;
+        subEl.textContent = `${formatBytes(track.file.size)} · Reading...`;
       }
 
       infoEl.appendChild(nameEl);
@@ -196,10 +219,9 @@
       els.trackList.appendChild(item);
     }
 
-    // Existing cover bar & tag fields
     if (count === 1) {
       const single = state.tracks[0];
-      els.tagsModeHint.textContent = "Single track";
+      els.tagsModeHint.textContent = "1 file";
       els.titleFieldWrap.classList.remove("hidden");
 
       if (single.info && !single._tagsPopulated) {
@@ -217,14 +239,14 @@
           single.info.cover.width && single.info.cover.height
             ? `${single.info.cover.width}×${single.info.cover.height}`
             : "Embedded";
-        els.existingCoverInfo.textContent = `${dims} • ${formatBytes(single.info.cover.size_bytes)}`;
+        els.existingCoverInfo.textContent = `${dims} · ${formatBytes(single.info.cover.size_bytes)}`;
       } else {
         els.existingCoverBar.classList.add("hidden");
       }
     } else {
       els.existingCoverBar.classList.add("hidden");
       if (count > 1) {
-        els.tagsModeHint.textContent = `Batch (${count} tracks)`;
+        els.tagsModeHint.textContent = `${count} files`;
         els.titleFieldWrap.classList.add("hidden");
         els.tagTitle.value = "";
       } else {
@@ -238,52 +260,142 @@
     updateActionButton();
   }
 
-  function setCoverFile(file) {
-    if (!file || !file.type.startsWith("image/")) {
-      showToast("Please select a valid image file (JPG, PNG, WebP, GIF, BMP).", "error");
+  function isLikelyTiff(file) {
+    return /\.tiff?$/i.test(file.name) || file.type === "image/tiff";
+  }
+
+  function revokeCoverUrl() {
+    if (state.coverPreviewUrl && state.coverIsObjectUrl) {
+      URL.revokeObjectURL(state.coverPreviewUrl);
+    }
+    state.coverPreviewUrl = null;
+    state.coverIsObjectUrl = false;
+  }
+
+  function updateCropTransform() {
+    const isSquare = els.cropSquare.checked;
+    els.cropViewport.classList.toggle("static-mode", !isSquare);
+    els.cropControls.classList.toggle("hidden", !isSquare);
+
+    if (!isSquare || !state.coverWidth || !state.coverHeight) {
+      els.coverPreview.style.width = "";
+      els.coverPreview.style.height = "";
+      els.coverPreview.style.left = "";
+      els.coverPreview.style.top = "";
       return;
     }
 
-    if (state.coverObjectUrl) {
-      URL.revokeObjectURL(state.coverObjectUrl);
-    }
+    const minSide = Math.min(state.coverWidth, state.coverHeight);
+    const drawWPct = (state.coverWidth / minSide) * state.cropZoom * 100;
+    const drawHPct = (state.coverHeight / minSide) * state.cropZoom * 100;
+    const leftPct = 50 + state.cropOffsetX * 100 - drawWPct / 2;
+    const topPct = 50 + state.cropOffsetY * 100 - drawHPct / 2;
+
+    els.coverPreview.style.width = `${drawWPct}%`;
+    els.coverPreview.style.height = `${drawHPct}%`;
+    els.coverPreview.style.left = `${leftPct}%`;
+    els.coverPreview.style.top = `${topPct}%`;
+
+    els.zoomSlider.value = String(state.cropZoom);
+    els.zoomValue.textContent = `${Math.round(state.cropZoom * 100)}%`;
+  }
+
+  function clampOffsets() {
+    if (!state.coverWidth || !state.coverHeight) return;
+    const minSide = Math.min(state.coverWidth, state.coverHeight);
+    const drawW = (state.coverWidth / minSide) * state.cropZoom;
+    const drawH = (state.coverHeight / minSide) * state.cropZoom;
+
+    // Allow panning freely across the image while keeping at least some overlap
+    const maxX = Math.max(0.5, (drawW + 0.5) / 2);
+    const maxY = Math.max(0.5, (drawH + 0.5) / 2);
+    state.cropOffsetX = Math.max(-maxX, Math.min(maxX, state.cropOffsetX));
+    state.cropOffsetY = Math.max(-maxY, Math.min(maxY, state.cropOffsetY));
+  }
+
+  function applyLoadedCover(file, previewUrl, isObjectUrl, width, height) {
+    revokeCoverUrl();
     state.coverFile = file;
-    state.coverObjectUrl = URL.createObjectURL(file);
+    state.coverPreviewUrl = previewUrl;
+    state.coverIsObjectUrl = isObjectUrl;
+    state.coverWidth = width;
+    state.coverHeight = height;
+    state.cropZoom = 1.0;
+    state.cropOffsetX = 0.0;
+    state.cropOffsetY = 0.0;
 
-    els.coverPreview.src = state.coverObjectUrl;
-    els.coverPreview.classList.remove("hidden");
-    els.coverPlaceholder.classList.add("hidden");
+    els.coverPreview.src = previewUrl;
+    els.coverDropzone.classList.add("hidden");
+    els.cropperWrap.classList.remove("hidden");
+    els.replaceCoverBtn.classList.remove("hidden");
     els.clearCoverBtn.classList.remove("hidden");
-    els.coverMeta.classList.remove("hidden");
-    els.coverMeta.textContent = `${file.name} • ${formatBytes(file.size)}`;
+    els.coverMeta.textContent = `${file.name} · ${width}×${height} px · ${formatBytes(file.size)}`;
 
-    const img = new Image();
-    img.onload = () => {
-      els.coverMeta.textContent = `${file.name} • ${img.naturalWidth}×${img.naturalHeight} px • ${formatBytes(file.size)}`;
-    };
-    img.src = state.coverObjectUrl;
-
-    updateCropPreview();
+    updateCropTransform();
     updateActionButton();
+  }
+
+  async function loadCoverViaBackendPreview(file) {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/preview-cover", { method: "POST", body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Could not read cover image.");
+    }
+    const data = await res.json();
+    applyLoadedCover(file, data.data_url, false, data.width, data.height);
+  }
+
+  async function setCoverFile(file) {
+    if (!file || (!file.type.startsWith("image/") && !IMAGE_EXT_RE.test(file.name))) {
+      showToast("Use JPG, PNG, WebP, TIFF, GIF, or BMP.", "error");
+      return;
+    }
+
+    if (isLikelyTiff(file)) {
+      try {
+        showToast("Converting TIFF preview...");
+        await loadCoverViaBackendPreview(file);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const probe = new Image();
+    probe.onload = () => {
+      applyLoadedCover(file, objectUrl, true, probe.naturalWidth, probe.naturalHeight);
+    };
+    probe.onerror = async () => {
+      URL.revokeObjectURL(objectUrl);
+      try {
+        await loadCoverViaBackendPreview(file);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+    probe.src = objectUrl;
   }
 
   function clearCover() {
-    if (state.coverObjectUrl) {
-      URL.revokeObjectURL(state.coverObjectUrl);
-      state.coverObjectUrl = null;
-    }
+    revokeCoverUrl();
     state.coverFile = null;
+    state.coverWidth = 0;
+    state.coverHeight = 0;
+    state.cropZoom = 1.0;
+    state.cropOffsetX = 0.0;
+    state.cropOffsetY = 0.0;
+
     els.coverInput.value = "";
     els.coverPreview.src = "";
-    els.coverPreview.classList.add("hidden");
-    els.coverPlaceholder.classList.remove("hidden");
+    els.cropperWrap.classList.add("hidden");
+    els.coverDropzone.classList.remove("hidden");
+    els.replaceCoverBtn.classList.add("hidden");
     els.clearCoverBtn.classList.add("hidden");
-    els.coverMeta.classList.add("hidden");
+    els.coverMeta.textContent = "";
     updateActionButton();
-  }
-
-  function updateCropPreview() {
-    els.coverPreview.classList.toggle("contain", !els.cropSquare.checked);
   }
 
   function updateActionButton() {
@@ -292,11 +404,11 @@
     els.embedBtn.disabled = !ready;
 
     if (state.busy) {
-      els.embedBtnLabel.textContent = "Embedding cover art...";
+      els.embedBtnLabel.textContent = "Processing...";
     } else if (validTracks.length > 1) {
-      els.embedBtnLabel.textContent = `Embed Cover & Download ZIP (${validTracks.length} files)`;
+      els.embedBtnLabel.textContent = `Embed & Download ZIP (${validTracks.length} files)`;
     } else {
-      els.embedBtnLabel.textContent = "Embed Cover & Download MP3";
+      els.embedBtnLabel.textContent = "Embed & Download MP3";
     }
   }
 
@@ -336,7 +448,100 @@
   wireDropzone(els.mp3Dropzone, els.mp3Input, addMp3Files);
   wireDropzone(els.coverDropzone, els.coverInput, (files) => setCoverFile(files[0]));
 
-  // Allow pasting an image from clipboard
+  // Also allow dropping a replacement image directly onto the crop viewport
+  ["dragenter", "dragover"].forEach((evt) => {
+    els.cropViewport.addEventListener(evt, (e) => e.preventDefault());
+  });
+  els.cropViewport.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files.length) {
+      setCoverFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  // Pointer drag to move image inside square cropper
+  els.cropViewport.addEventListener("pointerdown", (e) => {
+    if (!els.cropSquare.checked || !state.coverFile) return;
+    state.dragging = true;
+    state.dragStartX = e.clientX;
+    state.dragStartY = e.clientY;
+    state.dragOriginOffsetX = state.cropOffsetX;
+    state.dragOriginOffsetY = state.cropOffsetY;
+    els.cropViewport.classList.add("dragging");
+    els.cropViewport.setPointerCapture(e.pointerId);
+  });
+
+  els.cropViewport.addEventListener("pointermove", (e) => {
+    if (!state.dragging) return;
+    const rect = els.cropViewport.getBoundingClientRect();
+    if (!rect.width) return;
+    const dx = (e.clientX - state.dragStartX) / rect.width;
+    const dy = (e.clientY - state.dragStartY) / rect.height;
+    state.cropOffsetX = state.dragOriginOffsetX + dx;
+    state.cropOffsetY = state.dragOriginOffsetY + dy;
+    clampOffsets();
+    updateCropTransform();
+  });
+
+  function endDrag(e) {
+    if (!state.dragging) return;
+    state.dragging = false;
+    els.cropViewport.classList.remove("dragging");
+    if (e && els.cropViewport.hasPointerCapture(e.pointerId)) {
+      els.cropViewport.releasePointerCapture(e.pointerId);
+    }
+  }
+
+  els.cropViewport.addEventListener("pointerup", endDrag);
+  els.cropViewport.addEventListener("pointercancel", endDrag);
+
+  // Scroll wheel to zoom inside crop viewport
+  els.cropViewport.addEventListener(
+    "wheel",
+    (e) => {
+      if (!els.cropSquare.checked || !state.coverFile) return;
+      e.preventDefault();
+      const delta = -e.deltaY * 0.0015;
+      state.cropZoom = Math.max(0.25, Math.min(3.0, state.cropZoom + delta));
+      clampOffsets();
+      updateCropTransform();
+    },
+    { passive: false }
+  );
+
+  els.zoomSlider.addEventListener("input", () => {
+    state.cropZoom = parseFloat(els.zoomSlider.value) || 1.0;
+    clampOffsets();
+    updateCropTransform();
+  });
+
+  els.fitBtn.addEventListener("click", () => {
+    if (!state.coverWidth || !state.coverHeight) return;
+    const fitZoom = Math.min(state.coverWidth, state.coverHeight) / Math.max(state.coverWidth, state.coverHeight);
+    state.cropZoom = Math.max(0.25, Number(fitZoom.toFixed(2)));
+    state.cropOffsetX = 0;
+    state.cropOffsetY = 0;
+    updateCropTransform();
+  });
+
+  els.fillBtn.addEventListener("click", () => {
+    state.cropZoom = 1.0;
+    state.cropOffsetX = 0;
+    state.cropOffsetY = 0;
+    updateCropTransform();
+  });
+
+  els.resetCropBtn.addEventListener("click", () => {
+    state.cropOffsetX = 0;
+    state.cropOffsetY = 0;
+    updateCropTransform();
+  });
+
+  els.replaceCoverBtn.addEventListener("click", () => els.coverInput.click());
+  els.clearCoverBtn.addEventListener("click", clearCover);
+  els.cropSquare.addEventListener("change", updateCropTransform);
+
+  // Clipboard paste
   window.addEventListener("paste", (e) => {
     const items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
@@ -345,7 +550,7 @@
         const file = item.getAsFile();
         if (file) {
           setCoverFile(file);
-          showToast("Cover image pasted from clipboard.", "success");
+          showToast("Image pasted.");
         }
         break;
       }
@@ -356,9 +561,6 @@
     state.tracks = [];
     renderTracks();
   });
-
-  els.clearCoverBtn.addEventListener("click", clearCover);
-  els.cropSquare.addEventListener("change", updateCropPreview);
 
   els.downloadExistingCoverBtn.addEventListener("click", () => {
     const single = state.tracks[0];
@@ -383,7 +585,7 @@
       const res = await fetch("/api/remove-cover", { method: "POST", body: form });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Could not strip cover art.");
+        throw new Error(err.detail || "Could not remove cover.");
       }
       const blob = await res.blob();
       const filename = parseFilenameFromHeader(
@@ -391,7 +593,7 @@
         single.file.name
       );
       triggerDownload(blob, filename);
-      showToast("Cover removed and cleaned MP3 downloaded.", "success");
+      showToast("Cover removed.");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -414,6 +616,9 @@
       }
       form.append("cover_file", state.coverFile);
       form.append("crop_square", String(els.cropSquare.checked));
+      form.append("crop_zoom", String(state.cropZoom));
+      form.append("crop_offset_x", String(state.cropOffsetX));
+      form.append("crop_offset_y", String(state.cropOffsetY));
       form.append("max_size", els.maxSize.value);
       form.append("output_format", els.outputFormat.value);
 
@@ -433,7 +638,7 @@
       const res = await fetch("/api/embed", { method: "POST", body: form });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Failed to embed cover art.");
+        throw new Error(err.detail || "Failed to embed cover.");
       }
 
       const blob = await res.blob();
@@ -446,8 +651,7 @@
       triggerDownload(blob, filename);
 
       const dims = res.headers.get("X-Cover-Dimensions");
-      const dimText = dims ? ` (${dims})` : "";
-      showToast(`Cover embedded${dimText} — download started!`, "success");
+      showToast(dims ? `Saved (${dims}).` : "Saved.");
     } catch (err) {
       showToast(err.message, "error");
     } finally {

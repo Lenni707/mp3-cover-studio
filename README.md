@@ -6,8 +6,8 @@ A locally hosted, containerized web application (built for OrbStack / Docker) to
 
 - **Single & Batch Embedding**: Drag and drop one MP3 (downloads `.mp3`) or up to 50 MP3s at once (downloads `.zip`).
 - **Smart Cover Processing**:
-  - Supports JPG, PNG, WebP, GIF, and BMP (or paste directly from clipboard with `Cmd+V`).
-  - Optional 1:1 center-crop for square album sleeves.
+  - Supports JPG, PNG, WebP, TIFF, GIF, and BMP (or paste directly from clipboard with `Cmd+V`).
+  - Interactive square cropper: drag to reposition and slide/scroll to resize (plus Fit / Fill / Center presets).
   - Configurable output resolution (`600px`, `1000px`, `1500px`, or original) and format (JPEG / PNG).
 - **ID3v2.3 Compatibility**: Writes standard ID3v2.3 `APIC` front-cover frames so artwork renders cleanly in macOS Finder, Apple Music, Spotify local files, Windows, and car stereos.
 - **Inspect, Extract & Strip**: View existing embedded cover art and track metadata, save existing covers as images, or strip cover art from an MP3.

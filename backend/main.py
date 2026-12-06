@@ -18,10 +18,11 @@ from backend.mp3_service import (
     inspect_mp3_bytes,
     process_cover_image,
     remove_cover_from_mp3,
+    render_cover_preview,
 )
 
 MAX_MP3_SIZE_MB = int(os.getenv("MAX_MP3_SIZE_MB", "100"))
-MAX_COVER_SIZE_MB = int(os.getenv("MAX_COVER_SIZE_MB", "25"))
+MAX_COVER_SIZE_MB = int(os.getenv("MAX_COVER_SIZE_MB", "50"))
 MAX_BATCH_FILES = int(os.getenv("MAX_BATCH_FILES", "50"))
 
 MAX_MP3_BYTES = MAX_MP3_SIZE_MB * 1024 * 1024
@@ -81,11 +82,24 @@ async def inspect_mp3(file: UploadFile = File(...)) -> JSONResponse:
     return JSONResponse(content=info)
 
 
+@app.post("/api/preview-cover")
+async def preview_cover(file: UploadFile = File(...)) -> JSONResponse:
+    image_bytes = await _read_limited(file, MAX_COVER_BYTES, "Cover image")
+    try:
+        preview = render_cover_preview(image_bytes)
+    except MP3ProcessingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(content=preview)
+
+
 @app.post("/api/embed")
 async def embed_cover(
     mp3_files: List[UploadFile] = File(...),
     cover_file: UploadFile = File(...),
     crop_square: bool = Form(True),
+    crop_zoom: float = Form(1.0),
+    crop_offset_x: float = Form(0.0),
+    crop_offset_y: float = Form(0.0),
     max_size: int = Form(1000),
     output_format: str = Form("jpeg"),
     title: Optional[str] = Form(None),
@@ -113,6 +127,9 @@ async def embed_cover(
             crop_square=crop_square,
             max_size=max_size if max_size > 0 else None,
             output_format=output_format,
+            crop_zoom=crop_zoom,
+            crop_offset_x=crop_offset_x,
+            crop_offset_y=crop_offset_y,
         )
     except MP3ProcessingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

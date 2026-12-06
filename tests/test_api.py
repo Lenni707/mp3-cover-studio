@@ -139,3 +139,96 @@ def test_invalid_mp3_rejected() -> None:
         files={"file": ("not-an-mp3.mp3", b"hello world", "audio/mpeg")},
     )
     assert res.status_code == 400
+
+
+def test_tiff_preview_and_embed() -> None:
+    mp3_data = _make_minimal_mp3()
+    tiff_data = _make_image_bytes(1000, 600, "TIFF")
+
+    preview_res = client.post(
+        "/api/preview-cover",
+        files={"file": ("sleeve.tiff", tiff_data, "image/tiff")},
+    )
+    assert preview_res.status_code == 200
+    preview = preview_res.json()
+    assert preview["width"] == 1000
+    assert preview["height"] == 600
+    assert preview["format"] == "TIFF"
+    assert preview["data_url"].startswith("data:image/")
+
+    embed_res = client.post(
+        "/api/embed",
+        files=[
+            ("mp3_files", ("track.mp3", mp3_data, "audio/mpeg")),
+            ("cover_file", ("sleeve.tiff", tiff_data, "image/tiff")),
+        ],
+        data={"crop_square": "true", "max_size": "500", "output_format": "jpeg"},
+    )
+    assert embed_res.status_code == 200
+    assert embed_res.headers["x-cover-dimensions"] == "500x500"
+
+
+def test_pan_and_zoom_crop_changes_framing() -> None:
+    """Panning a wide red/blue split image shifts which half lands in the square."""
+    img = Image.new("RGB", (800, 400), color=(255, 0, 0))
+    for x in range(400, 800):
+        for y in range(400):
+            img.putpixel((x, y), (0, 0, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    split_bytes = buf.getvalue()
+    mp3_data = _make_minimal_mp3()
+
+    # Shift image right (+0.5) so the left (red) side moves into the square center
+    res_red = client.post(
+        "/api/embed",
+        files=[
+            ("mp3_files", ("t.mp3", mp3_data, "audio/mpeg")),
+            ("cover_file", ("split.png", split_bytes, "image/png")),
+        ],
+        data={
+            "crop_square": "true",
+            "crop_zoom": "1.0",
+            "crop_offset_x": "0.5",
+            "crop_offset_y": "0.0",
+            "max_size": "200",
+            "output_format": "png",
+        },
+    )
+    assert res_red.status_code == 200
+    info_red = client.post(
+        "/api/inspect",
+        files={"file": ("t.mp3", res_red.content, "audio/mpeg")},
+    ).json()
+    import base64
+
+    red_b64 = info_red["cover"]["data_url"].split(",", 1)[1]
+    red_img = Image.open(io.BytesIO(base64.b64decode(red_b64)))
+    r, g, b = red_img.getpixel((100, 100))[:3]
+    assert r > 200 and b < 50
+
+    # Shift image left (-0.5) so the right (blue) side moves into the square center
+    res_blue = client.post(
+        "/api/embed",
+        files=[
+            ("mp3_files", ("t.mp3", mp3_data, "audio/mpeg")),
+            ("cover_file", ("split.png", split_bytes, "image/png")),
+        ],
+        data={
+            "crop_square": "true",
+            "crop_zoom": "1.0",
+            "crop_offset_x": "-0.5",
+            "crop_offset_y": "0.0",
+            "max_size": "200",
+            "output_format": "png",
+        },
+    )
+    assert res_blue.status_code == 200
+    info_blue = client.post(
+        "/api/inspect",
+        files={"file": ("t.mp3", res_blue.content, "audio/mpeg")},
+    ).json()
+    blue_b64 = info_blue["cover"]["data_url"].split(",", 1)[1]
+    blue_img = Image.open(io.BytesIO(base64.b64decode(blue_b64)))
+    r2, g2, b2 = blue_img.getpixel((100, 100))[:3]
+    assert b2 > 200 and r2 < 50

@@ -15,7 +15,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 MAX_COVER_PIXELS = 40_000_000  # Prevent decompression bombs
 Image.MAX_IMAGE_PIXELS = MAX_COVER_PIXELS
 
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "GIF", "BMP"}
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF"}
 
 
 class MP3ProcessingError(ValueError):
@@ -109,16 +109,87 @@ def inspect_mp3_bytes(mp3_bytes: bytes, filename: str) -> dict:
         }
 
 
+def _normalize_image_mode(img: Image.Image, target_format: str) -> Image.Image:
+    """Convert any Pillow image mode (including 16-bit/CMYK/LA TIFFs) to RGB or RGBA."""
+    if img.mode.startswith("I;16") or img.mode == "I":
+        # Downscale 16-bit integer channels to 8-bit
+        img = img.point(lambda p: p * (1.0 / 256.0)).convert("L")
+    elif img.mode == "F":
+        img = img.convert("L")
+
+    if target_format == "JPEG":
+        if img.mode in ("RGBA", "LA", "P"):
+            rgba = img.convert("RGBA")
+            background = Image.new("RGB", rgba.size, (0, 0, 0))
+            background.paste(rgba, mask=rgba.split()[3])
+            return background
+        if img.mode != "RGB":
+            return img.convert("RGB")
+        return img
+
+    # PNG
+    if img.mode not in ("RGB", "RGBA"):
+        return img.convert("RGBA")
+    return img
+
+
+def render_cover_preview(image_bytes: bytes, max_preview_size: int = 1000) -> dict:
+    """Convert any supported image (including TIFF) into a browser-renderable preview."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as raw_img:
+            if raw_img.format and raw_img.format.upper() not in ALLOWED_IMAGE_FORMATS:
+                raise MP3ProcessingError(
+                    f"Unsupported image format '{raw_img.format}'. Use JPG, PNG, WebP, GIF, BMP, or TIFF."
+                )
+            img = ImageOps.exif_transpose(raw_img)
+            orig_w, orig_h = img.size
+            orig_format = raw_img.format or "UNKNOWN"
+
+            preview = _normalize_image_mode(img, "PNG")
+            if max(preview.size) > max_preview_size:
+                preview.thumbnail((max_preview_size, max_preview_size), Image.Resampling.LANCZOS)
+
+            out = io.BytesIO()
+            if preview.mode == "RGBA":
+                preview.save(out, format="PNG", optimize=True)
+                mime = "image/png"
+            else:
+                preview.save(out, format="JPEG", quality=90, optimize=True)
+                mime = "image/jpeg"
+
+            encoded = base64.b64encode(out.getvalue()).decode("ascii")
+            return {
+                "data_url": f"data:{mime};base64,{encoded}",
+                "width": orig_w,
+                "height": orig_h,
+                "format": orig_format,
+            }
+    except MP3ProcessingError:
+        raise
+    except (UnidentifiedImageError, OSError) as exc:
+        raise MP3ProcessingError(
+            "Uploaded cover file is not a valid image."
+        ) from exc
+
+
 def process_cover_image(
     image_bytes: bytes,
     crop_square: bool = True,
     max_size: Optional[int] = 1000,
     output_format: str = "jpeg",
+    crop_zoom: float = 1.0,
+    crop_offset_x: float = 0.0,
+    crop_offset_y: float = 0.0,
 ) -> ProcessedCover:
-    """Validate, orient, optionally center-crop/resize, and encode cover artwork."""
+    """Validate, orient, optionally crop/pan/zoom/resize, and encode cover artwork."""
     fmt = output_format.lower().strip()
     if fmt not in {"jpeg", "jpg", "png"}:
         raise MP3ProcessingError("Output format must be 'jpeg' or 'png'.")
+    if crop_zoom < 0.1 or crop_zoom > 5.0:
+        raise MP3ProcessingError("crop_zoom must be between 0.1 and 5.0.")
+    if abs(crop_offset_x) > 5.0 or abs(crop_offset_y) > 5.0:
+        raise MP3ProcessingError("Crop offset is out of range.")
+
     pil_format = "PNG" if fmt == "png" else "JPEG"
     mime = "image/png" if pil_format == "PNG" else "image/jpeg"
 
@@ -126,30 +197,53 @@ def process_cover_image(
         with Image.open(io.BytesIO(image_bytes)) as raw_img:
             if raw_img.format and raw_img.format.upper() not in ALLOWED_IMAGE_FORMATS:
                 raise MP3ProcessingError(
-                    f"Unsupported image format '{raw_img.format}'. Use JPG, PNG, WebP, GIF, or BMP."
+                    f"Unsupported image format '{raw_img.format}'. Use JPG, PNG, WebP, GIF, BMP, or TIFF."
                 )
             img = ImageOps.exif_transpose(raw_img)
-
-            if pil_format == "JPEG":
-                if img.mode in ("RGBA", "LA", "P"):
-                    background = Image.new("RGB", img.size, (0, 0, 0))
-                    rgba = img.convert("RGBA")
-                    background.paste(rgba, mask=rgba.split()[3])
-                    img = background
-                elif img.mode != "RGB":
-                    img = img.convert("RGB")
-            else:
-                if img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGBA")
+            img = _normalize_image_mode(img, pil_format)
 
             if crop_square:
                 w, h = img.size
-                side = min(w, h)
-                left = (w - side) // 2
-                top = (h - side) // 2
-                img = img.crop((left, top, left + side, top + side))
+                min_side = min(w, h)
+                out_side = min_side
+                if max_size and max_size > 0:
+                    out_side = min(out_side, max_size)
+                out_side = max(1, int(out_side))
 
-            if max_size and max_size > 0:
+                draw_w = out_side * (w / min_side) * crop_zoom
+                draw_h = out_side * (h / min_side) * crop_zoom
+                left = (out_side / 2.0) + (crop_offset_x * out_side) - (draw_w / 2.0)
+                top = (out_side / 2.0) + (crop_offset_y * out_side) - (draw_h / 2.0)
+
+                canvas_mode = "RGBA" if pil_format == "PNG" and img.mode == "RGBA" else "RGB"
+                bg_color = (0, 0, 0, 255) if canvas_mode == "RGBA" else (0, 0, 0)
+                canvas = Image.new(canvas_mode, (out_side, out_side), bg_color)
+
+                dst_x0 = max(0.0, left)
+                dst_y0 = max(0.0, top)
+                dst_x1 = min(float(out_side), left + draw_w)
+                dst_y1 = min(float(out_side), top + draw_h)
+
+                if dst_x1 > dst_x0 and dst_y1 > dst_y0:
+                    src_x0 = max(0.0, (dst_x0 - left) * (w / draw_w))
+                    src_y0 = max(0.0, (dst_y0 - top) * (h / draw_h))
+                    src_x1 = min(float(w), (dst_x1 - left) * (w / draw_w))
+                    src_y1 = min(float(h), (dst_y1 - top) * (h / draw_h))
+
+                    region = img.crop((src_x0, src_y0, src_x1, src_y1))
+                    target_w = max(1, round(dst_x1 - dst_x0))
+                    target_h = max(1, round(dst_y1 - dst_y0))
+                    region = region.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+                    paste_x = round(dst_x0)
+                    paste_y = round(dst_y0)
+                    if region.mode == "RGBA" and canvas.mode == "RGBA":
+                        canvas.paste(region, (paste_x, paste_y), mask=region.split()[3])
+                    else:
+                        canvas.paste(region, (paste_x, paste_y))
+
+                img = canvas
+            elif max_size and max_size > 0:
                 max_dim = max(img.size)
                 if max_dim > max_size:
                     img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
