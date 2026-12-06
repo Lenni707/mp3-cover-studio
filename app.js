@@ -2,6 +2,8 @@
   const state = {
     tracks: [], // { id, file, buffer, info, coverUrl, error }
     coverFile: null,
+    coverFromTrack: false,
+    coverModified: false,
     coverSource: null, // HTMLImageElement or HTMLCanvasElement used for rendering
     coverPreviewUrl: null,
     coverIsObjectUrl: false,
@@ -252,11 +254,22 @@
             ? `${single.info.cover.width}×${single.info.cover.height}`
             : "Embedded";
         els.existingCoverInfo.textContent = `${dims} · ${formatBytes(single.info.cover.sizeBytes)}`;
+
+        // Automatically show the MP3's existing cover in the editor unless the user picked a custom one
+        if (!state.coverFile && (!state.coverFromTrack || state.coverPreviewUrl !== single.coverUrl)) {
+          loadCoverFromTrack(single);
+        }
       } else {
         els.existingCoverBar.classList.add("hidden");
+        if (state.coverFromTrack) {
+          clearCover();
+        }
       }
     } else {
       els.existingCoverBar.classList.add("hidden");
+      if (state.coverFromTrack) {
+        clearCover();
+      }
       if (count > 1) {
         els.tagsModeHint.textContent = `${count} files`;
         els.titleFieldWrap.classList.add("hidden");
@@ -324,9 +337,11 @@
     state.cropOffsetY = Math.max(-maxY, Math.min(maxY, state.cropOffsetY));
   }
 
-  function applyLoadedCover(file, sourceEl, previewUrl, isObjectUrl, width, height) {
+  function applyLoadedCover(file, sourceEl, previewUrl, isObjectUrl, width, height, fromTrack = false) {
     revokeCoverUrl();
-    state.coverFile = file;
+    state.coverFile = fromTrack ? null : file;
+    state.coverFromTrack = fromTrack;
+    state.coverModified = !fromTrack;
     state.coverSource = sourceEl;
     state.coverPreviewUrl = previewUrl;
     state.coverIsObjectUrl = isObjectUrl;
@@ -341,10 +356,33 @@
     els.cropperWrap.classList.remove("hidden");
     els.replaceCoverBtn.classList.remove("hidden");
     els.clearCoverBtn.classList.remove("hidden");
-    els.coverMeta.textContent = `${file.name} · ${width}×${height} px · ${formatBytes(file.size)}`;
+    if (fromTrack) {
+      els.coverMeta.textContent = `Embedded cover · ${width}×${height} px · ${formatBytes(file.sizeBytes)}`;
+    } else {
+      els.coverMeta.textContent = `${file.name} · ${width}×${height} px · ${formatBytes(file.size)}`;
+    }
 
     updateCropTransform();
     updateActionButton();
+  }
+
+  function loadCoverFromTrack(track) {
+    if (!track || !track.coverUrl || !track.info || !track.info.cover) return;
+    const img = new Image();
+    img.onload = () => {
+      // Make sure user didn't upload a custom cover while image was loading
+      if (state.coverFile) return;
+      applyLoadedCover(
+        track.info.cover,
+        img,
+        track.coverUrl,
+        false,
+        img.naturalWidth,
+        img.naturalHeight,
+        true
+      );
+    };
+    img.src = track.coverUrl;
   }
 
   async function decodeTiffFile(file) {
@@ -408,6 +446,8 @@
   function clearCover() {
     revokeCoverUrl();
     state.coverFile = null;
+    state.coverFromTrack = false;
+    state.coverModified = false;
     state.coverSource = null;
     state.coverWidth = 0;
     state.coverHeight = 0;
@@ -484,17 +524,31 @@
     };
   }
 
+  function hasAnyTagInput() {
+    return Boolean(
+      els.tagTitle.value.trim() ||
+        els.tagArtist.value.trim() ||
+        els.tagAlbum.value.trim() ||
+        els.tagYear.value.trim()
+    );
+  }
+
   function updateActionButton() {
     const validTracks = state.tracks.filter((t) => !t.error && t.buffer);
-    const ready = !state.busy && validTracks.length > 0 && Boolean(state.coverSource);
+    const willWriteCover = Boolean(state.coverSource) && (!state.coverFromTrack || state.coverModified);
+    const ready = !state.busy && validTracks.length > 0 && (willWriteCover || hasAnyTagInput() || state.coverFromTrack);
     els.embedBtn.disabled = !ready;
 
     if (state.busy) {
       els.embedBtnLabel.textContent = "Processing...";
     } else if (validTracks.length > 1) {
-      els.embedBtnLabel.textContent = `Embed & Download ZIP (${validTracks.length} files)`;
+      els.embedBtnLabel.textContent = willWriteCover
+        ? `Embed & Download ZIP (${validTracks.length} files)`
+        : `Save Tags & Download ZIP (${validTracks.length} files)`;
     } else {
-      els.embedBtnLabel.textContent = "Embed & Download MP3";
+      els.embedBtnLabel.textContent = willWriteCover
+        ? "Embed & Download MP3"
+        : "Save & Download MP3";
     }
   }
 
@@ -563,8 +617,10 @@
     const dy = (e.clientY - state.dragStartY) / rect.height;
     state.cropOffsetX = state.dragOriginOffsetX + dx;
     state.cropOffsetY = state.dragOriginOffsetY + dy;
+    state.coverModified = true;
     clampOffsets();
     updateCropTransform();
+    updateActionButton();
   });
 
   function endDrag(e) {
@@ -586,16 +642,20 @@
       e.preventDefault();
       const delta = -e.deltaY * 0.0015;
       state.cropZoom = Math.max(0.25, Math.min(3.0, state.cropZoom + delta));
+      state.coverModified = true;
       clampOffsets();
       updateCropTransform();
+      updateActionButton();
     },
     { passive: false }
   );
 
   els.zoomSlider.addEventListener("input", () => {
     state.cropZoom = parseFloat(els.zoomSlider.value) || 1.0;
+    state.coverModified = true;
     clampOffsets();
     updateCropTransform();
+    updateActionButton();
   });
 
   els.fitBtn.addEventListener("click", () => {
@@ -606,25 +666,47 @@
     state.cropZoom = Math.max(0.25, Number(fitZoom.toFixed(2)));
     state.cropOffsetX = 0;
     state.cropOffsetY = 0;
+    state.coverModified = true;
     updateCropTransform();
+    updateActionButton();
   });
 
   els.fillBtn.addEventListener("click", () => {
     state.cropZoom = 1.0;
     state.cropOffsetX = 0;
     state.cropOffsetY = 0;
+    state.coverModified = true;
     updateCropTransform();
+    updateActionButton();
   });
 
   els.resetCropBtn.addEventListener("click", () => {
     state.cropOffsetX = 0;
     state.cropOffsetY = 0;
+    state.coverModified = true;
     updateCropTransform();
+    updateActionButton();
   });
 
   els.replaceCoverBtn.addEventListener("click", () => els.coverInput.click());
   els.clearCoverBtn.addEventListener("click", clearCover);
-  els.cropSquare.addEventListener("change", updateCropTransform);
+  els.cropSquare.addEventListener("change", () => {
+    if (state.coverSource) state.coverModified = true;
+    updateCropTransform();
+    updateActionButton();
+  });
+  els.maxSize.addEventListener("change", () => {
+    if (state.coverSource) state.coverModified = true;
+    updateActionButton();
+  });
+  els.outputFormat.addEventListener("change", () => {
+    if (state.coverSource) state.coverModified = true;
+    updateActionButton();
+  });
+
+  [els.tagTitle, els.tagArtist, els.tagAlbum, els.tagYear].forEach((input) => {
+    input.addEventListener("input", updateActionButton);
+  });
 
   window.addEventListener("paste", (e) => {
     const items = e.clipboardData && e.clipboardData.items;
@@ -673,18 +755,25 @@
 
   els.embedBtn.addEventListener("click", async () => {
     const validTracks = state.tracks.filter((t) => !t.error && t.buffer);
-    if (!validTracks.length || !state.coverSource || state.busy) return;
+    const willWriteCover = Boolean(state.coverSource) && (!state.coverFromTrack || state.coverModified);
+    if (!validTracks.length || state.busy) return;
+    if (!willWriteCover && !hasAnyTagInput() && !state.coverFromTrack) return;
 
     state.busy = true;
     updateActionButton();
 
     try {
-      const cover = await renderProcessedCover();
+      const cover = willWriteCover ? await renderProcessedCover() : null;
       const sharedTags = {
         artist: els.tagArtist.value.trim() || undefined,
         album: els.tagAlbum.value.trim() || undefined,
         year: els.tagYear.value.trim() || undefined,
       };
+
+      const processTrack = (track, tags) =>
+        cover
+          ? window.MP3ID3.embedCover(track.buffer, track.file.name, cover.bytes, cover.mime, tags)
+          : window.MP3ID3.updateTags(track.buffer, track.file.name, tags);
 
       if (validTracks.length === 1) {
         const track = validTracks[0];
@@ -692,13 +781,7 @@
           ...sharedTags,
           title: els.tagTitle.value.trim() || undefined,
         };
-        const updated = window.MP3ID3.embedCover(
-          track.buffer,
-          track.file.name,
-          cover.bytes,
-          cover.mime,
-          tags
-        );
+        const updated = processTrack(track, tags);
         triggerDownload(new Blob([updated], { type: "audio/mpeg" }), track.file.name);
       } else {
         if (typeof window.JSZip === "undefined") {
@@ -707,13 +790,7 @@
         const zip = new window.JSZip();
         const seen = new Map();
         for (const track of validTracks) {
-          const updated = window.MP3ID3.embedCover(
-            track.buffer,
-            track.file.name,
-            cover.bytes,
-            cover.mime,
-            sharedTags
-          );
+          const updated = processTrack(track, sharedTags);
           const count = seen.get(track.file.name) || 0;
           seen.set(track.file.name, count + 1);
           const outName =
@@ -726,9 +803,9 @@
         triggerDownload(zipBlob, "mp3-covers-batch.zip");
       }
 
-      showToast(`Saved (${cover.width}×${cover.height}).`);
+      showToast(cover ? `Saved (${cover.width}×${cover.height}).` : "Tags saved.");
     } catch (err) {
-      showToast(err.message || "Failed to embed cover.", "error");
+      showToast(err.message || "Failed to save MP3.", "error");
     } finally {
       state.busy = false;
       updateActionButton();
