@@ -1,0 +1,25 @@
+services:
+  mp3-cover-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mp3-cover-studio
+    ports:
+      - "${HOST_PORT:-8090}:8000"
+    environment:
+      - MAX_MP3_SIZE_MB=${MAX_MP3_SIZE_MB:-100}
+      - MAX_COVER_SIZE_MB=${MAX_COVER_SIZE_MB:-25}
+      - MAX_BATCH_FILES=${MAX_BATCH_FILES:-50}
+    labels:
+      - "dev.orbstack.domains=mp3-cover-studio.orb.local"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    restart: unless-stopped

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MP3 Cover Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="2.5" />
+            <path d="M12 3v3" />
+          </svg>
+        </div>
+        <div>
+          <h1>MP3 Cover Studio</h1>
+          <p class="subtitle">Local album artwork &amp; ID3v2.3 cover embedder</p>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill">
+        <span class="dot"></span>
+        <span>Local &bull; OrbStack</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left column: MP3 files + ID3 tags -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>1. MP3 Tracks</h2>
+          <button type="button" class="ghost-btn hidden" id="clearMp3Btn">Clear all</button>
+        </div>
+
+        <div class="dropzone" id="mp3Dropzone" tabindex="0" role="button" aria-label="Upload MP3 files">
+          <input type="file" id="mp3Input" accept=".mp3,audio/mpeg" multiple hidden />
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M9 18V5l12-2v13" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="16" r="3" />
+            </svg>
+          </div>
+          <p class="dropzone-title">Drop MP3 file(s) here</p>
+          <p class="dropzone-hint">or click to browse &bull; single track or batch up to 50</p>
+        </div>
+
+        <div id="trackList" class="track-list hidden"></div>
+
+        <!-- Existing cover preview for single track -->
+        <div id="existingCoverBar" class="existing-cover-bar hidden">
+          <img id="existingCoverThumb" alt="Existing cover" />
+          <div class="existing-cover-meta">
+            <span class="label">Current embedded cover</span>
+            <span id="existingCoverInfo" class="muted"></span>
+          </div>
+          <div class="existing-cover-actions">
+            <button type="button" class="secondary-btn small" id="downloadExistingCoverBtn">Save image</button>
+            <button type="button" class="danger-btn small" id="removeCoverBtn">Strip cover</button>
+          </div>
+        </div>
+
+        <!-- Optional ID3 metadata -->
+        <div id="tagsSection" class="tags-section hidden">
+          <div class="tags-header">
+            <h3>ID3 Tags <span class="muted">(optional)</span></h3>
+            <span id="tagsModeHint" class="badge">Single track</span>
+          </div>
+          <div class="tags-grid">
+            <label id="titleFieldWrap">
+              <span>Title</span>
+              <input type="text" id="tagTitle" placeholder="Keep existing" />
+            </label>
+            <label>
+              <span>Artist</span>
+              <input type="text" id="tagArtist" placeholder="Keep existing" />
+            </label>
+            <label>
+              <span>Album</span>
+              <input type="text" id="tagAlbum" placeholder="Keep existing" />
+            </label>
+            <label>
+              <span>Year</span>
+              <input type="text" id="tagYear" placeholder="e.g. 2026" maxlength="10" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right column: Cover Art & Options -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>2. Cover Artwork</h2>
+          <button type="button" class="ghost-btn hidden" id="clearCoverBtn">Remove image</button>
+        </div>
+
+        <div class="cover-stage">
+          <div class="dropzone cover-dropzone" id="coverDropzone" tabindex="0" role="button" aria-label="Upload cover image">
+            <input type="file" id="coverInput" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" hidden />
+            <div id="coverPlaceholder" class="cover-placeholder">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <path d="M21 15l-5-5L5 21" />
+                </svg>
+              </div>
+              <p class="dropzone-title">Drop cover image here</p>
+              <p class="dropzone-hint">JPG, PNG, WebP &bull; click or paste with Cmd+V</p>
+            </div>
+            <img id="coverPreview" class="cover-preview hidden" alt="Cover artwork preview" />
+          </div>
+          <div id="coverMeta" class="cover-meta hidden"></div>
+        </div>
+
+        <div class="options-card">
+          <div class="option-row">
+            <label class="toggle-label" for="cropSquare">
+              <input type="checkbox" id="cropSquare" checked />
+              <span>Center-crop to 1:1 square</span>
+            </label>
+          </div>
+
+          <div class="options-grid">
+            <label>
+              <span>Max resolution</span>
+              <select id="maxSize">
+                <option value="1000" selected>1000 &times; 1000 px (Recommended)</option>
+                <option value="600">600 &times; 600 px (Compact)</option>
+                <option value="1500">1500 &times; 1500 px (High-res)</option>
+                <option value="0">Original size</option>
+              </select>
+            </label>
+            <label>
+              <span>Embedded format</span>
+              <select id="outputFormat">
+                <option value="jpeg" selected>JPEG (Universal, smaller)</option>
+                <option value="png">PNG (Lossless)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <button type="button" class="primary-btn" id="embedBtn" disabled>
+            <span id="embedBtnLabel">Embed Cover &amp; Download</span>
+          </button>
+          <p class="footnote">Writes ID3v2.3 front cover (APIC) for Apple Music, Finder, Spotify &amp; car audio.</p>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
