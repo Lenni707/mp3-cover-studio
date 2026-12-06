@@ -381,10 +381,10 @@
     const overrides = (options && options.tags) || {};
     const keepExistingCover = Boolean(options && options.keepExistingCover);
     const skipIds = new Set(keepExistingCover ? [] : ["APIC", "PIC"]);
-    if (overrides.title) skipIds.add("TIT2");
-    if (overrides.artist) skipIds.add("TPE1");
-    if (overrides.album) skipIds.add("TALB");
-    if (overrides.year) {
+    if (overrides.title !== undefined) skipIds.add("TIT2");
+    if (overrides.artist !== undefined) skipIds.add("TPE1");
+    if (overrides.album !== undefined) skipIds.add("TALB");
+    if (overrides.year !== undefined) {
       skipIds.add("TYER");
       skipIds.add("TDRC");
     }

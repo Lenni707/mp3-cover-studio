@@ -58,6 +58,8 @@
     outputFormat: document.getElementById("outputFormat"),
     embedBtn: document.getElementById("embedBtn"),
     embedBtnLabel: document.getElementById("embedBtnLabel"),
+    quickSaveBtn: document.getElementById("quickSaveBtn"),
+    quickSaveBtnLabel: document.getElementById("quickSaveBtnLabel"),
     toast: document.getElementById("toast"),
   };
 
@@ -524,32 +526,25 @@
     };
   }
 
-  function hasAnyTagInput() {
-    return Boolean(
-      els.tagTitle.value.trim() ||
-        els.tagArtist.value.trim() ||
-        els.tagAlbum.value.trim() ||
-        els.tagYear.value.trim()
-    );
-  }
-
   function updateActionButton() {
     const validTracks = state.tracks.filter((t) => !t.error && t.buffer);
     const willWriteCover = Boolean(state.coverSource) && (!state.coverFromTrack || state.coverModified);
-    const ready = !state.busy && validTracks.length > 0 && (willWriteCover || hasAnyTagInput() || state.coverFromTrack);
+    const ready = !state.busy && validTracks.length > 0;
     els.embedBtn.disabled = !ready;
+    els.quickSaveBtn.disabled = !ready;
 
+    let label;
     if (state.busy) {
-      els.embedBtnLabel.textContent = "Processing...";
+      label = "Processing...";
     } else if (validTracks.length > 1) {
-      els.embedBtnLabel.textContent = willWriteCover
-        ? `Embed & Download ZIP (${validTracks.length} files)`
+      label = willWriteCover
+        ? `Save & Download ZIP (${validTracks.length} files)`
         : `Save Tags & Download ZIP (${validTracks.length} files)`;
     } else {
-      els.embedBtnLabel.textContent = willWriteCover
-        ? "Embed & Download MP3"
-        : "Save & Download MP3";
+      label = "Save & Download MP3";
     }
+    els.embedBtnLabel.textContent = label;
+    els.quickSaveBtnLabel.textContent = label;
   }
 
   function wireDropzone(zoneEl, inputEl, onFiles) {
@@ -706,6 +701,12 @@
 
   [els.tagTitle, els.tagArtist, els.tagAlbum, els.tagYear].forEach((input) => {
     input.addEventListener("input", updateActionButton);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveAndDownload();
+      }
+    });
   });
 
   window.addEventListener("paste", (e) => {
@@ -753,33 +754,31 @@
     }
   });
 
-  els.embedBtn.addEventListener("click", async () => {
+  async function saveAndDownload() {
     const validTracks = state.tracks.filter((t) => !t.error && t.buffer);
     const willWriteCover = Boolean(state.coverSource) && (!state.coverFromTrack || state.coverModified);
     if (!validTracks.length || state.busy) return;
-    if (!willWriteCover && !hasAnyTagInput() && !state.coverFromTrack) return;
 
     state.busy = true;
     updateActionButton();
 
     try {
       const cover = willWriteCover ? await renderProcessedCover() : null;
-      const sharedTags = {
-        artist: els.tagArtist.value.trim() || undefined,
-        album: els.tagAlbum.value.trim() || undefined,
-        year: els.tagYear.value.trim() || undefined,
-      };
+      const isSingle = validTracks.length === 1;
 
       const processTrack = (track, tags) =>
         cover
           ? window.MP3ID3.embedCover(track.buffer, track.file.name, cover.bytes, cover.mime, tags)
           : window.MP3ID3.updateTags(track.buffer, track.file.name, tags);
 
-      if (validTracks.length === 1) {
+      if (isSingle) {
         const track = validTracks[0];
+        // In single-track mode, empty string clears the tag; non-empty updates it
         const tags = {
-          ...sharedTags,
-          title: els.tagTitle.value.trim() || undefined,
+          title: els.tagTitle.value.trim(),
+          artist: els.tagArtist.value.trim(),
+          album: els.tagAlbum.value.trim(),
+          year: els.tagYear.value.trim(),
         };
         const updated = processTrack(track, tags);
         triggerDownload(new Blob([updated], { type: "audio/mpeg" }), track.file.name);
@@ -787,6 +786,11 @@
         if (typeof window.JSZip === "undefined") {
           throw new Error("JSZip failed to load. Check your internet connection.");
         }
+        const sharedTags = {
+          artist: els.tagArtist.value.trim() || undefined,
+          album: els.tagAlbum.value.trim() || undefined,
+          year: els.tagYear.value.trim() || undefined,
+        };
         const zip = new window.JSZip();
         const seen = new Map();
         for (const track of validTracks) {
@@ -803,12 +807,15 @@
         triggerDownload(zipBlob, "mp3-covers-batch.zip");
       }
 
-      showToast(cover ? `Saved (${cover.width}×${cover.height}).` : "Tags saved.");
+      showToast(cover ? `Saved (${cover.width}×${cover.height}).` : "Saved.");
     } catch (err) {
       showToast(err.message || "Failed to save MP3.", "error");
     } finally {
       state.busy = false;
       updateActionButton();
     }
-  });
+  }
+
+  els.embedBtn.addEventListener("click", saveAndDownload);
+  els.quickSaveBtn.addEventListener("click", saveAndDownload);
 })();

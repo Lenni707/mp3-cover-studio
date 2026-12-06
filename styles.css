@@ -232,6 +232,13 @@ body {
 .tags {
   border-top: 1px solid var(--border);
   padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tags-save-btn {
+  margin-top: 2px;
 }
 
 .tags-head {
