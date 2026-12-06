@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MP3 Cover Studio</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="page">
     <header class="header">
       <h1>MP3 Cover Studio</h1>
-      <p>Add or replace album covers on MP3 files.</p>
+      <p>Add or replace album covers on MP3 files. Runs locally in your browser — nothing is uploaded.</p>
     </header>
 
     <main class="grid">
@@ -144,6 +144,9 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="./id3.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
